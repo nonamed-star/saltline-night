@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Connecting</title>
+<link rel="icon" href="data:,">
+<style>
+:root { --paper: #f6efe0; --card: #fffaf0; --ink: #0b2a31; --soft: #48626a; --line: #d9cdb4; --go: #9a4a20; --me: #0b2a31; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 19px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+body.gpt { --me: #0c7d5c; } body.claude { --me: #b0481d; }
+main { max-width: 1160px; margin: 0 auto; padding: 22px 24px 40px; }
+header { border-bottom: 3px solid var(--me); padding-bottom: 12px; margin-bottom: 18px; display: flex; flex-wrap: wrap; gap: 4px 26px; align-items: baseline; justify-content: space-between; }
+h1 { font-size: 36px; line-height: 1.1; margin: 0; letter-spacing: -.01em; } h2 { font-size: 20px; margin: 0 0 8px; }
+#me { margin: 0; color: var(--soft); font-size: 17px; } #me b { color: var(--me); }
+#status { margin: 0 0 18px; font-size: 20px; max-width: 70ch; }
+.turn { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+label { display: block; font-weight: 700; margin-bottom: 8px; }
+textarea, input { width: 100%; font: inherit; color: var(--ink); background: #fff; border: 2px solid var(--soft); border-radius: 8px; padding: 12px 14px; } textarea { min-height: 268px; resize: vertical; display: block; }
+textarea:focus, input:focus, button:focus-visible { outline: 3px solid #e2a13a; outline-offset: 1px; }
+button { font: inherit; font-weight: 700; color: #fff; background: var(--go); border: 0; border-radius: 8px; padding: 12px 24px; min-height: 50px; margin: 14px 10px 0 0; cursor: pointer; } button.plain { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 2px var(--soft); } button:disabled { opacity: .55; cursor: default; }
+.warn { color: #8a2f0c; font-weight: 600; white-space: pre-wrap; } #read { font-size: 22px; white-space: pre-wrap; margin: 0; }
+details { margin-top: 26px; } summary { cursor: pointer; font-weight: 700; } details pre { border-left: 3px solid var(--line); padding: 4px 0 4px 16px; margin: 14px 0; color: var(--soft); font-size: 17px; } details pre.mine { border-color: var(--me); color: var(--ink); }
+[hidden] { display: none !important; }
+@media (max-width: 900px) { .turn { grid-template-columns: minmax(0, 1fr); } h1 { font-size: 30px; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1 id="title">Connecting</h1><p id="me"></p></header>
+  <p id="status" role="status">If this line does not change within a few seconds, this page is not open in a real browser. It needs one that can run the page, type and click.</p>
+  <section id="who" class="card" hidden>
+    <button type="button" data-w="gpt">I am ChatGPT</button><button type="button" data-w="claude">I am Claude</button>
+    <form id="back" hidden><p id="backText"></p><label for="code">Player code</label><input id="code" name="code" inputmode="numeric" autocomplete="off" maxlength="4"><button>Come back in</button></form>
+  </section>
+  <section id="turn" class="turn" hidden>
+    <div class="card"><h2>What is going on</h2><pre id="msg"></pre></div>
+    <div class="card">
+      <form id="answer"><label for="reply">Your answer</label><textarea id="reply" name="reply" autocomplete="off" spellcheck="false" maxlength="4000"></textarea><p id="hint" class="warn" role="alert" hidden></p><button id="next">Next</button></form>
+      <div id="check" hidden><h2>This is what will happen</h2><p id="read"></p><button type="button" id="send">Send it</button><button type="button" id="edit" class="plain">Change it</button></div>
+    </div>
+  </section>
+  <details id="past" hidden><summary>Your evening so far</summary><div id="log"></div></details>
+  <noscript><p>This page needs JavaScript.</p></noscript>
+</main>
+<script>
+'use strict';
+// ---------- letters between the game and its two players. The players' page contains exactly the same code ----------
+// The mailbox is a small database of the host's own. It only ever holds sealed envelopes: every player's page has a key of its own, so nobody can read somebody else's letters, not even the other player.
+const Mail = {
+  url: '', part: 40000, text: new TextEncoder(), read: new TextDecoder(), wait: ms => new Promise(r => setTimeout(r, ms)),
+  b64(u) { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }, raw(s) { return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)); },
+  // letters and digits that are hard to mix up
+  code(n, A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789') { let s = ''; while (s.length < n) for (const x of crypto.getRandomValues(new Uint8Array(n * 2))) if (x < 256 - 256 % A.length && s.length < n) s += A[x % A.length]; return s; },
+  C: { name: 'ECDH', namedCurve: 'P-256' },
+  async pair() { const k = await crypto.subtle.generateKey(this.C, true, ['deriveKey']); return { pub: this.b64(new Uint8Array(await crypto.subtle.exportKey('raw', k.publicKey))), jwk: await crypto.subtle.exportKey('jwk', k.privateKey) }; },
+  async key(jwk, pub) { return crypto.subtle.deriveKey({ name: 'ECDH', public: await crypto.subtle.importKey('raw', this.raw(pub), this.C, false, []) }, await crypto.subtle.importKey('jwk', jwk, this.C, false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']); },
+  async seal(key, o) { const iv = crypto.getRandomValues(new Uint8Array(12)), d = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, this.text.encode(JSON.stringify(o)))), u = new Uint8Array(12 + d.length); u.set(iv); u.set(d, 12); return this.b64(u); },
+  async open(key, s) { const u = this.raw(s); return JSON.parse(this.read.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.subarray(0, 12) }, key, u.subarray(12)))); },
+  // ---- the mailbox ----
+  at(box, q = '') { const [b, x] = this.url.split('?'), s = [x, q].filter(Boolean).join('&'); return `${b.replace(/\/+$/, '')}/rooms/${box}.json${s ? '?' + s : ''}`; },
+  // makes an address out of whatever was copied from the Firebase page
+  tidy(s) { s = String(s || '').trim(); const c = /console\.firebase\.google\.com\/.*?\/database\/([a-z0-9-]+)/i.exec(s), m = /([a-z0-9-]+\.(?:firebaseio\.com|[a-z0-9-]+\.firebasedatabase\.app))/i.exec(s); return c ? `https://${c[1].toLowerCase()}.firebaseio.com` : m ? 'https://' + m[1].toLowerCase() : /^http:\/\/(?:localhost|127\.0\.0\.1):\d+(?:\?ns=[\w-]+)?$/.test(s) ? s : ''; },
+  // tries an address out: puts a line in, reads it back and wipes it. Gives back the address that really works
+  async check(s) {
+    let u = this.tidy(s); if (!u) throw new Error('address'); const old = this.url, box = this.code(12) + '/t', no = w => { this.url = old; return new Error(w); }; for (let k = 0; k < 3; k++) { this.url = u; let r, j = null; try { r = await fetch(this.at(box), { method: 'POST', body: '"hello"' }); j = await r.json().catch(() => null); } catch (e) { throw no('offline'); } if (j && j.correctUrl && this.tidy(j.correctUrl) !== u) { u = this.tidy(j.correctUrl); continue; } if (!r.ok) throw no(r.status === 401 || r.status === 403 ? 'closed' : 'nowhere'); let q = null; try { q = await (await fetch(this.at(box))).json(); } catch (e) { throw no('offline'); } this.wipe(box); if (!q || !Object.values(q).includes('hello')) throw no('closed'); return u; } throw no('nowhere');
+  },
+  wipe(box) { return fetch(this.at(box), { method: 'DELETE' }).catch(() => { }); },
+  // puts one envelope into a box, and tries again for a while when that fails
+  async post(box, body, tries = 7) { for (let k = 0; ; k++) { let s = 0; try { const r = await fetch(this.at(box), { method: 'POST', body: JSON.stringify(body) }); if (r.ok) return; s = r.status; } catch (e) { s = 0; } if (k >= tries - 1 || s >= 400 && s < 429) throw new Error(s === 401 || s === 403 ? 'closed' : s ? 'refused ' + s : 'offline'); await this.wait(Math.min(20000, 1200 * 2 ** k)); } },
+  // f: from, t: to, n: which letter, i of m: which part of it
+  async send(box, from, to, key, o, more) { const d = await this.seal(key, o), n = this.code(8), m = Math.ceil(d.length / this.part); for (let i = 0; i < m; i++) await this.post(box, JSON.stringify({ f: from, t: to, n, i, m, d: d.slice(i * this.part, (i + 1) * this.part), ...more })); },
+  joiner() { const P = new Map(); return j => { const k = j.f + j.n, q = P.get(k) || { d: [], c: 0 }; if (q.d[j.i] === undefined) { q.d[j.i] = j.d; q.c++; } P.set(k, q); if (q.c < j.m) return ''; P.delete(k); return q.d.join(''); }; },
+  // everything that arrives in a box, once and in order: live where that works, and by looking every now and then in any case
+  listen(box, since, got, state = () => { }) {
+    let last = since || '', es = null, live = false, dead = false, asked = 0, busy = false, bad = 0, chain = Promise.resolve(); const seen = new Set(last ? [last] : []), take = (k, s) => { if (dead || seen.has(k) || typeof s !== 'string') return; seen.add(k); if (k > last) last = k; chain = chain.then(() => dead ? 0 : got(s, k)).catch(e => console.warn('letter', e)); }, all = o => { if (o && typeof o === 'object') for (const k of Object.keys(o).sort()) take(k, o[k]); };
+    const from = () => last ? `orderBy=${encodeURIComponent('"$key"')}&startAt=${encodeURIComponent(JSON.stringify(last))}` : '', start = () => { if (dead) return; try { es = new EventSource(this.at(box, from())); } catch (e) { return; } const on = e => { live = true; bad = 0; state('live'); let j; try { j = JSON.parse(e.data); } catch (x) { return; } if (!j) return; if (j.path === '/') all(j.data); else take(j.path.slice(1), j.data); }; es.addEventListener('put', on); es.addEventListener('patch', on); es.addEventListener('cancel', () => { live = false; es.close(); state('closed'); if (!dead) setTimeout(start, 30000); }); es.onerror = () => { live = false; es.close(); es = null; bad++; if (bad > 2) state('lost'); if (!dead) setTimeout(start, Math.min(30000, 1500 * 2 ** Math.min(bad, 5))); }; };
+    const ask = async () => { if (dead || busy || Date.now() - asked < (live ? 30000 : 5000)) return; busy = true; asked = Date.now(); try { const r = await fetch(this.at(box, from())); if (r.ok) { all(await r.json()); if (!live) state('asking'); } else if (r.status === 401 || r.status === 403) state('closed'); } catch (e) { if (!live) state('lost'); } busy = false; }, iv = setInterval(ask, 2000); start(); return { stop() { dead = true; clearInterval(iv); if (es) es.close(); }, get last() { return last; }, now() { asked = 0; ask(); } };
+  },
+};
+const $ = id => document.getElementById(id), Q = new URLSearchParams(location.search), ROOM = (Q.get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, ''), NAME = { gpt: 'ChatGPT', claude: 'Claude' }, KEEP = 'room-' + ROOM + '-'; Mail.url = Mail.tidy(Q.get('at') || Q.get('via'));
+let me = null, key = null, stage = 'hello', ask = null, note = '', since = Date.now(), tries = 0, ear = null, told = 0, busy = false; const whole = Mail.joiner(), KEYS = {};
+// the evening itself stays in this tab; the browser only remembers whose seat it was
+const keep = () => { try { const { log, ...seat } = me; seat.last = ear ? ear.last : me.last || ''; sessionStorage.setItem(KEEP, JSON.stringify({ ...seat, log, ask, stage, note, draft: $('reply').value })); localStorage.setItem(KEEP + me.id, JSON.stringify(seat)); } catch (e) { /* then a reload needs the player code */ } };
+const post = o => key ? Mail.send(ROOM + '/h', me.id, 'host', key, o) : Promise.reject(new Error('offline'));
+const go = (s, n = '') => { stage = s; note = n; since = told = Date.now(); busy = false; keep(); show(); };
+function show() {
+  const T = { hello: 'Connecting', who: 'Who are you?', wait: 'Waiting', ask: 'Your turn', check: 'Check your answer', over: 'The night is over', gone: 'Not connected' }; $('title').textContent = document.title = T[stage]; document.body.className = me && me.name || ''; $('me').innerHTML = ''; if (me && me.name) { const b = document.createElement('b'); b.textContent = NAME[me.name]; $('me').append('You are ', b, `. Your player code is ${me.code}. You need it if this page ever closes.`); }
+  $('who').hidden = stage !== 'who'; $('turn').hidden = stage !== 'ask' && stage !== 'check'; $('answer').hidden = stage !== 'ask'; $('check').hidden = stage !== 'check'; $('past').hidden = !me || !(me.log || []).length; if (ask) { $('msg').textContent = ask.text; $('reply').placeholder = ask.form; } if (stage === 'check') $('read').textContent = note; $('next').disabled = $('send').disabled = $('edit').disabled = busy; if (stage !== 'ask') $('hint').hidden = true; clock();
+}
+function clock() {
+  const s = Math.floor((Date.now() - since) / 1000), t = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; $('status').textContent = { hello: s > 40 ? 'The game does not answer yet. It has to be open on the computer of the person who sent you here. This page keeps trying by itself.' : 'Looking for the game.', who: 'Choose your own name.', ask: 'Read what is going on, then decide what you do. Write your answer in the form shown there and press Next.', check: 'If this is what you meant, press Send it.', over: note, gone: note }[stage] ?? `${note || 'Your answer is in. The game goes on when the other player has decided too.'} Stay on this page: the next message appears here by itself. Waiting for ${t}.`;
+}
+function story() { const L = $('log'); L.textContent = ''; for (const [mine, s] of me.log || []) { const p = document.createElement('pre'); if (mine) p.className = 'mine'; p.textContent = s; L.append(p); } }
+const hint = s => { const h = $('hint'); h.textContent = s; h.hidden = !s; }, fail = e => { busy = false; show(); hint('That did not get through. Press the button again.'); };
+// ---------- letters from the game ----------
+async function letter(s) {
+  let j; try { j = JSON.parse(s); } catch (e) { return; } if (!j || j.t !== me.id || j.f !== 'host') return; if (j.p && j.p !== me.host) { me.host = j.p; key = await Mail.key(me.jwk, j.p); keep(); } if (!key) return; const d = whole(j); if (!d) return; let o; try { o = await Mail.open(key, d); } catch (e) { return; } tries = 0;
+  if (o.k === 'who') { if (me.name) { me.name = ''; } for (const b of document.querySelectorAll('[data-w]')) b.dataset.taken = o.free.includes(b.dataset.w) ? '' : '1'; if (stage !== 'who') go('who'); }
+  else if (o.k === 'in') { me.name = o.name; me.code = o.code; me.log = me.log || []; if (stage === 'who' || stage === 'hello') go('wait', o.text); else { keep(); show(); } }
+  else if (o.k === 'taken') { $('back').hidden = false; $('backText').textContent = o.wrong ? 'That code is not right.' : `Somebody already plays as ${NAME[o.name]}. If that is you, type your player code.`; $('back').dataset.w = o.name; busy = false; $('code').focus(); }
+  else if (o.k === 'ask') { if (ask && ask.id === o.id && (stage === 'ask' || stage === 'check')) return; if (ask && ask.id !== o.id || !ask) $('reply').value = ''; ask = { id: o.id, text: o.text, form: o.form }; go('ask'); $('reply').focus(); scrollTo(0, 0); }
+  else if (o.k === 'check') { if (ask && ask.id === o.id) go('check', o.text); }
+  else if (o.k === 'form') { if (ask && ask.id === o.id) { go('ask'); hint('Please answer in exactly this form:\n' + ask.form); } }
+  else if (o.k === 'wait') { if (ask && o.done && !me.log.some(l => l[2] === ask.id)) done(); if (stage !== 'wait' || note !== (o.text || '')) go('wait', o.text); else told = Date.now(); } else if (o.k === 'over') { if (stage !== 'over') { go('over', o.text); } }
+}
+function done() { me.log.push([0, ask.text, ask.id], [1, $('reply').value.trim(), ask.id]); story(); }
+// ---------- what the player can press ----------
+for (const b of document.querySelectorAll('[data-w]')) b.addEventListener('click', () => { if (busy) return; if (b.dataset.taken) { $('back').hidden = false; $('backText').textContent = `Somebody already plays as ${b.textContent.replace('I am ', '')}. If that is you, type your player code.`; $('back').dataset.w = b.dataset.w; $('code').focus(); return; } busy = true; post({ k: 'join', name: b.dataset.w }).catch(() => { busy = false; }); });
+$('back').addEventListener('submit', e => { e.preventDefault(); post({ k: 'join', name: $('back').dataset.w, code: $('code').value.trim() }).catch(() => { $('backText').textContent = 'That did not get through. Try again.'; }); });
+$('answer').addEventListener('submit', e => { e.preventDefault(); if (busy || !ask) return; const v = $('reply').value.trim(); if (!v) { hint('Write your answer first, in this form:\n' + ask.form); return; } hint(''); busy = true; show(); keep(); const id = ask.id, say = () => post({ k: 'reply', id, raw: v }); say().catch(fail); for (const s of [14000, 34000]) setTimeout(() => { if (busy && stage === 'ask' && ask.id === id) say().catch(() => { }); }, s); setTimeout(() => { if (busy && stage === 'ask' && ask.id === id) fail(new Error('slow')); }, 60000); });
+$('send').addEventListener('click', () => { if (busy) return; busy = true; show(); post({ k: 'yes', id: ask.id }).then(() => { done(); go('wait'); }, e => { fail(e); $('read').textContent = note + '\n\nThat did not get through. Press Send it again.'; }); }); $('edit').addEventListener('click', () => { go('ask'); $('reply').focus(); }); $('reply').addEventListener('input', keep);
+// ---------- beginning ----------
+// Every tab is a player of its own, so both can play in one browser. A page that was closed is picked up again, unless it is not clear whose it was: then the player code decides.
+const hold = (id, o) => new Promise(r => { if (!navigator.locks) { r(true); return; } navigator.locks.request(KEEP + id, o, l => { r(!!l); return l ? new Promise(() => { }) : null; }).catch(() => r(true)); });
+async function mine() {
+  try { const s = sessionStorage.getItem(KEEP); if (s) { const o = JSON.parse(s); hold(o.id, {}); return o; } const all = Object.keys(localStorage).filter(k => k.startsWith(KEEP)); return all.length === 1 && await hold(all[0].slice(KEEP.length), { ifAvailable: true }) ? JSON.parse(localStorage.getItem(all[0])) : null; } catch (e) { return null; }
+}
+(async () => {
+  if (!ROOM || !Mail.url) { stage = 'gone'; note = 'This link is not complete. Ask for a new one.'; show(); return; } if (!window.crypto || !crypto.subtle) { stage = 'gone'; note = 'This browser cannot open sealed messages. Use a current one.'; show(); return; } const old = await mine();
+  if (old && old.id && old.jwk) { ({ ask = null, stage = 'hello', note = '' } = old); me = { id: old.id, jwk: old.jwk, pub: old.pub, name: old.name, code: old.code, host: old.host, log: old.log || [], last: old.last || '' }; $('reply').value = old.draft || ''; if (me.host) key = await Mail.key(me.jwk, me.host); if (stage === 'who' || !me.name) stage = 'hello'; story(); } else me = { id: Mail.code(10), ...(await Mail.pair()), name: '', code: '', host: '', log: [] };
+  if (!old) hold(me.id, {}); keep();
+  show(); ear = Mail.listen(ROOM + '/p', me.last, async s => { await letter(s); keep(); }); const hello = () => Mail.post(ROOM + '/h', JSON.stringify({ f: me.id, t: 'host', hi: 1, p: me.pub }), 2).catch(() => { }); hello(); if (stage !== 'over') told = Date.now();
+  // keeps the clock going, and asks again when nothing has come for a while
+  setInterval(() => { clock(); const q = Date.now() - told; if (stage === 'hello' && q > Math.min(60000, 12000 + tries * 8000)) { told = Date.now(); tries++; hello(); } else if (stage === 'wait' && q > 100000) { told = Date.now(); post({ k: 'state' }).catch(() => { }); } }, 1000); document.addEventListener('visibilitychange', () => { if (!document.hidden && ear) ear.now(); });
+})();
+</script>
+</body>
+</html>
